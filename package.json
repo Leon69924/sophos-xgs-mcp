@@ -1,0 +1,25 @@
+{
+  "name": "sophos-xgs-mcp",
+  "version": "1.0.0",
+  "description": "MCP server for Sophos XGS firewall API",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "sophos-xgs-mcp": "dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "fast-xml-parser": "^5.2.3",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.21",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3"
+  }
+}
