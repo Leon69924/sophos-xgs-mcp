@@ -2,6 +2,7 @@
   "name": "sophos-xgs-mcp",
   "version": "1.0.0",
   "description": "MCP server for Sophos XGS firewall API",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "main": "dist/index.js",
   "bin": {

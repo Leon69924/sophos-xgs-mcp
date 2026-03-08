@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 Leon
+
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { XMLParser } from "fast-xml-parser";
@@ -52,6 +55,38 @@ function loadPassword(): string {
       "No password: set SOPHOS_PASSWORD env var or create ~/.config/sophos-xgs/credentials"
     );
   }
+}
+
+// --- XML Security ---
+
+function escapeXml(str: string): string {
+  return str.replace(/[<>&"']/g, (c) => {
+    switch (c) {
+      case "<": return "&lt;";
+      case ">": return "&gt;";
+      case "&": return "&amp;";
+      case '"': return "&quot;";
+      case "'": return "&apos;";
+      default: return c;
+    }
+  });
+}
+
+function sanitizeError(error: unknown): string {
+  const msg = error instanceof Error ? error.message : String(error);
+  // Strip anything that looks like XML credentials from error messages
+  return msg.replace(/<Password>[^<]*<\/Password>/gi, "<Password>***</Password>")
+    .replace(/<Username>[^<]*<\/Username>/gi, "<Username>***</Username>")
+    .replace(/reqxml=[^&\s]*/gi, "reqxml=[redacted]");
+}
+
+const VALID_ENTITY_PATTERN = /^[A-Za-z][A-Za-z0-9]*$/;
+
+function validateEntityName(entity: string): string {
+  if (!VALID_ENTITY_PATTERN.test(entity)) {
+    throw new Error(`Invalid entity name: "${entity}" — must be alphanumeric`);
+  }
+  return entity;
 }
 
 // --- Sophos XGS API Client ---
@@ -119,30 +154,65 @@ async function sophosApiGet(
   const config = loadConfig();
   const password = loadPassword();
 
+  const safeEntity = validateEntityName(entity);
+
   let getXml: string;
   if (filter) {
-    getXml = `<Get><${entity}><Filter><key name="${filter.key}" criteria="${filter.criteria}"/></Filter></${entity}></Get>`;
+    const safeKey = escapeXml(filter.key);
+    const safeCriteria = escapeXml(filter.criteria);
+    getXml = `<Get><${safeEntity}><Filter><key name="${safeKey}" criteria="${safeCriteria}"/></Filter></${safeEntity}></Get>`;
   } else {
-    getXml = `<Get><${entity}/></Get>`;
+    getXml = `<Get><${safeEntity}/></Get>`;
   }
 
-  const reqxml = `<Request><Login><Username>${config.username}</Username><Password>${password}</Password></Login>${getXml}</Request>`;
+  const safeUsername = escapeXml(config.username);
+  const safePassword = escapeXml(password);
+  const reqxml = `<Request><Login><Username>${safeUsername}</Username><Password>${safePassword}</Password></Login>${getXml}</Request>`;
 
   const url = `https://${config.host}:${config.port}/webconsole/APIController`;
 
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: `reqxml=${encodeURIComponent(reqxml)}`,
-    // @ts-expect-error Node.js fetch option for self-signed certs
-    dispatcher: undefined,
-  });
+  // Sophos appliances use self-signed certificates.
+  // Create a per-request TLS agent instead of disabling verification globally.
+  const { Agent } = await import("node:https");
+  const agent = new Agent({ rejectUnauthorized: false });
 
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+  let xml: string;
+
+  try {
+    const { default: https } = await import("node:https");
+    xml = await new Promise<string>((resolve, reject) => {
+      const body = `reqxml=${encodeURIComponent(reqxml)}`;
+      const req = https.request(
+        url,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Content-Length": Buffer.byteLength(body),
+          },
+          agent,
+        },
+        (res) => {
+          if (res.statusCode && (res.statusCode < 200 || res.statusCode >= 300)) {
+            reject(new Error(`HTTP ${res.statusCode}: ${res.statusMessage}`));
+            return;
+          }
+          const chunks: Buffer[] = [];
+          res.on("data", (chunk) => chunks.push(chunk));
+          res.on("end", () => resolve(Buffer.concat(chunks).toString("utf-8")));
+          res.on("error", reject);
+        }
+      );
+      req.on("error", (err) =>
+        reject(new Error(`Connection failed: ${err.message}`))
+      );
+      req.write(body);
+      req.end();
+    });
+  } finally {
+    agent.destroy();
   }
 
-  const xml = await response.text();
   const parsed = xmlParser.parse(xml);
 
   const resp = parsed.Response;
@@ -481,7 +551,7 @@ for (const tool of entityTools) {
         content: [
           {
             type: "text" as const,
-            text: `Error: ${error instanceof Error ? error.message : String(error)}`,
+            text: `Error: ${sanitizeError(error)}`,
           },
         ],
         isError: true,
@@ -509,7 +579,7 @@ server.tool(
         content: [
           {
             type: "text" as const,
-            text: `Error: ${error instanceof Error ? error.message : String(error)}`,
+            text: `Error: ${sanitizeError(error)}`,
           },
         ],
         isError: true,
@@ -536,7 +606,7 @@ server.tool(
         content: [
           {
             type: "text" as const,
-            text: `Error: ${error instanceof Error ? error.message : String(error)}`,
+            text: `Error: ${sanitizeError(error)}`,
           },
         ],
         isError: true,
@@ -563,7 +633,7 @@ server.tool(
         content: [
           {
             type: "text" as const,
-            text: `Error: ${error instanceof Error ? error.message : String(error)}`,
+            text: `Error: ${sanitizeError(error)}`,
           },
         ],
         isError: true,
@@ -590,7 +660,7 @@ server.tool(
         content: [
           {
             type: "text" as const,
-            text: `Error: ${error instanceof Error ? error.message : String(error)}`,
+            text: `Error: ${sanitizeError(error)}`,
           },
         ],
         isError: true,
@@ -617,7 +687,7 @@ server.tool(
         content: [
           {
             type: "text" as const,
-            text: `Error: ${error instanceof Error ? error.message : String(error)}`,
+            text: `Error: ${sanitizeError(error)}`,
           },
         ],
         isError: true,
@@ -644,7 +714,7 @@ server.tool(
         content: [
           {
             type: "text" as const,
-            text: `Error: ${error instanceof Error ? error.message : String(error)}`,
+            text: `Error: ${sanitizeError(error)}`,
           },
         ],
         isError: true,
@@ -671,7 +741,7 @@ server.tool(
         content: [
           {
             type: "text" as const,
-            text: `Error: ${error instanceof Error ? error.message : String(error)}`,
+            text: `Error: ${sanitizeError(error)}`,
           },
         ],
         isError: true,
@@ -706,7 +776,7 @@ server.tool(
         content: [
           {
             type: "text" as const,
-            text: `Error: ${error instanceof Error ? error.message : String(error)}`,
+            text: `Error: ${sanitizeError(error)}`,
           },
         ],
         isError: true,
