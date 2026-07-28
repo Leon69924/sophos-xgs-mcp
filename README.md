@@ -15,6 +15,7 @@ A read-only [Model Context Protocol (MCP)](https://modelcontextprotocol.io) serv
 
 | Category | Tools |
 |----------|-------|
+| Profiles | `get_active_profile`, `list_profiles`, `switch_profile` — target multiple firewalls from one server |
 | Firewall | `list_firewall_rules`, `list_firewall_rule_groups`, `get_firewall_rule`, `search_firewall_rules` |
 | Network Objects | `list_ip_hosts`, `list_ip_host_groups`, `list_fqdn_hosts`, `list_fqdn_host_groups`, `list_mac_hosts`, `get_ip_host`, `search_ip_hosts` |
 | Services | `list_services`, `list_service_groups`, `get_service` |
@@ -65,24 +66,30 @@ mkdir -p ~/.config/sophos-xgs
 chmod 700 ~/.config/sophos-xgs
 ```
 
-Create `~/.config/sophos-xgs/config.json`:
+Create `~/.config/sophos-xgs/config.json` with one profile per firewall. `activeProfile` selects which firewall the tools target; switch at runtime with the `switch_profile` tool (the switch is persisted to this file):
 
 ```json
 {
-  "host": "your-sophos-hostname-or-ip",
-  "port": "4444",
-  "username": "your-api-user"
+  "activeProfile": "main",
+  "profiles": {
+    "main": {
+      "host": "your-sophos-hostname-or-ip",
+      "port": "4444",
+      "username": "your-api-user",
+      "description": "optional free-text note"
+    }
+  }
 }
 ```
 
-Create `~/.config/sophos-xgs/credentials` with just the password:
+Create `~/.config/sophos-xgs/credentials-<profile>` with just the password, one file per profile:
 
 ```bash
-echo -n "your-password" > ~/.config/sophos-xgs/credentials
-chmod 600 ~/.config/sophos-xgs/config.json ~/.config/sophos-xgs/credentials
+echo -n "your-password" > ~/.config/sophos-xgs/credentials-main
+chmod 600 ~/.config/sophos-xgs/config.json ~/.config/sophos-xgs/credentials-main
 ```
 
-Alternatively, use environment variables:
+Alternatively, use environment variables — they override the config file entirely (profile switching is disabled while they are set):
 
 ```bash
 export SOPHOS_HOST=your-sophos-hostname-or-ip
