@@ -7,52 +7,89 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { XMLParser } from "fast-xml-parser";
 import { z } from "zod";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 // --- Config from ~/.config/sophos-xgs/ ---
+//
+// config.json holds named firewall profiles plus the persisted active profile:
+//   {
+//     "activeProfile": "hq",
+//     "profiles": {
+//       "hq": { "host": "...", "port": "4444", "username": "admin", "description": "..." }
+//     }
+//   }
+// Each profile reads its password from credentials-<profile> (mode 0600).
+// SOPHOS_HOST/SOPHOS_USERNAME/SOPHOS_PASSWORD env vars override the file
+// entirely (ephemeral "env" profile); profile switching is disabled then.
 
 const CONFIG_DIR = join(homedir(), ".config", "sophos-xgs");
+const CONFIG_PATH = join(CONFIG_DIR, "config.json");
 
-interface SophosConfig {
+interface ProfileConfig {
   host: string;
   port: string;
   username: string;
+  description?: string;
 }
 
-function loadConfig(): SophosConfig {
-  // Env vars take precedence, then config file
+interface SophosConfig {
+  activeProfile: string;
+  profiles: Record<string, ProfileConfig>;
+}
+
+function envProfile(): ProfileConfig | null {
   const host = process.env.SOPHOS_HOST;
-  const port = process.env.SOPHOS_PORT;
   const username = process.env.SOPHOS_USERNAME;
-
   if (host && username) {
-    return { host, port: port || "4444", username };
+    return { host, port: process.env.SOPHOS_PORT || "4444", username };
   }
+  return null;
+}
 
+function loadConfigFile(): SophosConfig {
+  let raw: string;
   try {
-    const raw = readFileSync(join(CONFIG_DIR, "config.json"), "utf-8");
-    const cfg = JSON.parse(raw);
-    return {
-      host: host || cfg.host,
-      port: port || cfg.port || "4444",
-      username: username || cfg.username,
-    };
+    raw = readFileSync(CONFIG_PATH, "utf-8");
   } catch {
     throw new Error(
-      "No config: set SOPHOS_HOST/SOPHOS_USERNAME env vars or create ~/.config/sophos-xgs/config.json"
+      `No config: set SOPHOS_HOST/SOPHOS_USERNAME env vars or create ${CONFIG_PATH}`
     );
   }
+  const cfg = JSON.parse(raw) as SophosConfig;
+  if (
+    !cfg.profiles ||
+    typeof cfg.profiles !== "object" ||
+    Object.keys(cfg.profiles).length === 0
+  ) {
+    throw new Error(
+      `Invalid config: ${CONFIG_PATH} must contain {"activeProfile": "<name>", "profiles": {"<name>": {host, port, username}}}`
+    );
+  }
+  if (!cfg.activeProfile || !cfg.profiles[cfg.activeProfile]) {
+    throw new Error(
+      `Invalid config: activeProfile "${cfg.activeProfile}" is not one of: ${Object.keys(cfg.profiles).join(", ")}`
+    );
+  }
+  return cfg;
 }
 
-function loadPassword(): string {
+function activeProfile(): { name: string; profile: ProfileConfig } {
+  const env = envProfile();
+  if (env) return { name: "env", profile: env };
+  const cfg = loadConfigFile();
+  return { name: cfg.activeProfile, profile: cfg.profiles[cfg.activeProfile] };
+}
+
+function loadPassword(profileName: string): string {
   if (process.env.SOPHOS_PASSWORD) return process.env.SOPHOS_PASSWORD;
+  const credentialsPath = join(CONFIG_DIR, `credentials-${profileName}`);
   try {
-    return readFileSync(join(CONFIG_DIR, "credentials"), "utf-8").trim();
+    return readFileSync(credentialsPath, "utf-8").trim();
   } catch {
     throw new Error(
-      "No password: set SOPHOS_PASSWORD env var or create ~/.config/sophos-xgs/credentials"
+      `No password: set SOPHOS_PASSWORD env var or create ${credentialsPath}`
     );
   }
 }
@@ -151,8 +188,8 @@ async function sophosApiGet(
   entity: string,
   filter?: { key: string; criteria: string }
 ): Promise<unknown> {
-  const config = loadConfig();
-  const password = loadPassword();
+  const { name: profileName, profile: config } = activeProfile();
+  const password = loadPassword(profileName);
 
   const safeEntity = validateEntityName(entity);
 
@@ -743,6 +780,117 @@ server.tool(
             type: "text" as const,
             text: `Error: ${sanitizeError(error)}`,
           },
+        ],
+        isError: true,
+      };
+    }
+  }
+);
+
+// --- Profile tools ---
+
+server.tool(
+  "get_active_profile",
+  "Show which firewall profile is currently active. The active profile persists across sessions — always verify before interpreting results as belonging to a specific firewall.",
+  async () => {
+    try {
+      const { name, profile } = activeProfile();
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: JSON.stringify(
+              { active: name, host: profile.host, username: profile.username },
+              null,
+              2
+            ),
+          },
+        ],
+      };
+    } catch (error) {
+      return {
+        content: [
+          { type: "text" as const, text: `Error: ${sanitizeError(error)}` },
+        ],
+        isError: true,
+      };
+    }
+  }
+);
+
+server.tool(
+  "list_profiles",
+  "List all configured firewall profiles with host and username; marks the active one",
+  async () => {
+    try {
+      if (envProfile()) {
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: "SOPHOS_HOST/SOPHOS_USERNAME env override is active — config profiles are ignored for this process.",
+            },
+          ],
+        };
+      }
+      const cfg = loadConfigFile();
+      const profiles = Object.entries(cfg.profiles).map(([name, p]) => ({
+        name,
+        host: p.host,
+        port: p.port,
+        username: p.username,
+        description: p.description,
+        active: name === cfg.activeProfile,
+      }));
+      return {
+        content: [
+          { type: "text" as const, text: JSON.stringify(profiles, null, 2) },
+        ],
+      };
+    } catch (error) {
+      return {
+        content: [
+          { type: "text" as const, text: `Error: ${sanitizeError(error)}` },
+        ],
+        isError: true,
+      };
+    }
+  }
+);
+
+server.tool(
+  "switch_profile",
+  "Switch the active firewall profile. Persists to config.json — ALL subsequent tool calls (in every session) target the new profile until switched back.",
+  { name: z.string().describe("Profile name (see list_profiles)") },
+  async ({ name }) => {
+    try {
+      if (envProfile()) {
+        throw new Error(
+          "SOPHOS_HOST/SOPHOS_USERNAME env override is active — unset the env vars to use config profiles"
+        );
+      }
+      const cfg = loadConfigFile();
+      if (!cfg.profiles[name]) {
+        throw new Error(
+          `Unknown profile "${name}". Available: ${Object.keys(cfg.profiles).join(", ")}`
+        );
+      }
+      cfg.activeProfile = name;
+      writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2) + "\n", {
+        mode: 0o600,
+      });
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: `Active profile: ${name} (${cfg.profiles[name].host}, user ${cfg.profiles[name].username})`,
+          },
+        ],
+      };
+    } catch (error) {
+      return {
+        content: [
+          { type: "text" as const, text: `Error: ${sanitizeError(error)}` },
         ],
         isError: true,
       };
