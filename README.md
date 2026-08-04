@@ -1,15 +1,23 @@
 # Sophos XGS MCP Server
 
-A read-only [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server for the Sophos XGS Firewall XML API. Gives AI assistants like Claude visibility into your firewall configuration without any ability to modify it.
+A [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server for the Sophos
+XGS Firewall XML API. Gives AI assistants like Claude visibility into your firewall
+configuration, and — only when you explicitly enable it — the ability to change it.
+
+**Read-only by default.** The write tools are not registered unless
+`SOPHOS_ENABLE_WRITE=1` is set. Without it this server cannot modify the appliance.
 
 ## Features
 
-- **60+ read-only tools** covering firewall rules, NAT, VPN, web filtering, network config, routing, DHCP, DNS, IPS, SSL/TLS inspection, and admin settings
-- **Read-only by design** — only uses `<Get>` API operations, no `<Set>` or `<Remove>`
-- **XML injection protection** — entity name validation and XML escaping on all inputs
-- **Credential isolation** — credentials loaded from protected config files, never hardcoded
-- **Error sanitization** — passwords are stripped from error messages before reaching the MCP client
-- **Scoped TLS handling** — self-signed cert bypass is scoped per-request, not global
+- **60+ read tools** covering firewall rules, NAT, VPN, web filtering, network config,
+  routing, DHCP, DNS, IPS, SSL/TLS inspection, and admin settings
+- **Opt-in write tools** — create, update, delete and preview any entity
+- **Read-modify-write updates** — updates never send a bare delta (see below)
+- **Secret redaction** — passwords, hashes and pre-shared keys never reach the client
+- **XML injection protection** — tag validation and escaping on every value; no tool
+  accepts raw XML
+- **Credential isolation** — credentials come from protected config files
+- **Scoped TLS handling** — the self-signed cert bypass is per-request, not global
 
 ## Tools
 
@@ -33,12 +41,14 @@ A read-only [Model Context Protocol (MCP)](https://modelcontextprotocol.io) serv
 | Access Control | `list_acl_rules`, `list_local_service_acl`, `list_schedules`, `list_access_time_policies`, `list_surfing_quota_policies`, `list_data_transfer_policies` |
 | IPv6 | `list_router_advertisements` |
 | Advanced | `raw_api_query` — query any entity with optional filters |
+| **Write** (opt-in) | `create_entity`, `update_entity`, `delete_entity`, `preview_write` |
 
 ## Prerequisites
 
 - Node.js 18+
 - Sophos XGS Firewall with the XML API enabled (port 4444 by default)
-- An API admin account (a **read-only profile is strongly recommended**)
+- An API admin account. For read-only use, a restricted profile is strongly
+  recommended; see [Write access](#write-access).
 
 ### Enabling the Sophos XML API
 
@@ -59,14 +69,14 @@ pnpm build
 
 ### 2. Configure credentials
 
-Create the config directory:
-
 ```bash
 mkdir -p ~/.config/sophos-xgs
 chmod 700 ~/.config/sophos-xgs
 ```
 
-Create `~/.config/sophos-xgs/config.json` with one profile per firewall. `activeProfile` selects which firewall the tools target; switch at runtime with the `switch_profile` tool (the switch is persisted to this file):
+Create `~/.config/sophos-xgs/config.json` with one profile per firewall.
+`activeProfile` selects which firewall the tools target; switch at runtime with the
+`switch_profile` tool (the switch is persisted to this file):
 
 ```json
 {
@@ -82,14 +92,16 @@ Create `~/.config/sophos-xgs/config.json` with one profile per firewall. `active
 }
 ```
 
-Create `~/.config/sophos-xgs/credentials-<profile>` with just the password, one file per profile:
+Create `~/.config/sophos-xgs/credentials-<profile>` with just the password, one file
+per profile:
 
 ```bash
 echo -n "your-password" > ~/.config/sophos-xgs/credentials-main
 chmod 600 ~/.config/sophos-xgs/config.json ~/.config/sophos-xgs/credentials-main
 ```
 
-Alternatively, use environment variables — they override the config file entirely (profile switching is disabled while they are set):
+Alternatively, use environment variables — they override the config file entirely
+(profile switching is disabled while they are set):
 
 ```bash
 export SOPHOS_HOST=your-sophos-hostname-or-ip
@@ -114,14 +126,91 @@ For Claude Code, add to `~/.mcp.json`:
 }
 ```
 
+## Write access
+
+Write tools are registered only when `SOPHOS_ENABLE_WRITE=1` is present in the
+server's environment:
+
+```json
+{
+  "mcpServers": {
+    "sophos-xgs": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["/path/to/sophos-xgs-mcp/dist/index.js"],
+      "env": { "SOPHOS_ENABLE_WRITE": "1" }
+    }
+  }
+}
+```
+
+**Back this with a restricted API user.** The env flag governs what this server
+offers; it does not limit what the credentials may do. Sophos authenticates the API
+with ordinary administrator accounts, and their rights come from the assigned
+administration profile, where every module can be set to `None`, `Read-Only` or
+`Read-Write`. Use a read-only profile for read-only deployments, and give a write
+deployment only the modules it actually needs. That boundary holds regardless of
+bugs in this server.
+
+### Updates are read-modify-write
+
+`Set operation="update"` **replaces** the entity definition on the appliance. Fields
+omitted from the request fall back to defaults — they do not stay unchanged. An update
+meant to flip one flag can silently empty a firewall rule's source and destination
+networks.
+
+`update_entity` therefore always fetches the current object, merges your fields onto
+it, and sends the complete definition. It aborts rather than continuing if:
+
+- the current state cannot be loaded, or the name does not exist
+- more than one object matches the identifier
+- any field present before the update would be missing from what is about to be sent
+- after the write, a field changed that was not part of your update
+
+`create_entity` aborts if the name already exists, `delete_entity` fetches the object
+first so you can see what disappears, and `preview_write` shows the exact XML and
+field-level diff without sending anything.
+
+To clear a field on purpose, pass `null`. Omitting it means "leave unchanged".
+
+### Confirming every write
+
+This server does not prompt — MCP gives it no mechanism to. In Claude Code you can get
+a confirmation per write with a `PreToolUse` hook matching `mcp__sophos-xgs__.*` that
+returns `permissionDecision: "ask"` for the write tools. `ask` outranks the permission
+allowlist, so it keeps asking even after "don't ask again".
+
+Two things such a guard should do, both learned the hard way:
+
+- **Name the target appliance in the dialog.** `switch_profile` persists across
+  sessions, so without the hostname a change gets confirmed for one firewall and
+  applied to another.
+- **Allowlist the read tools rather than denylisting the write tools.** A tool added
+  to a later version then lands on the safe side by default.
+
+The design, including the guard's decision matrix, is written up in
+[`docs/superpowers/specs/2026-08-04-write-support-design.md`](docs/superpowers/specs/2026-08-04-write-support-design.md).
+
 ## Security
 
-- **Read-only** — the server only uses `<Get>` XML API operations
-- **No hardcoded credentials** — loaded from `~/.config/sophos-xgs/` or environment variables
-- **XML injection prevention** — entity names are validated against `^[A-Za-z][A-Za-z0-9]*$`, all interpolated values are XML-escaped
+- **Read-only by default** — write tools are absent without `SOPHOS_ENABLE_WRITE=1`
+- **Secrets are redacted** — `Password`, `PasswordHash`, `PreSharedKey` and similar
+  fields are masked before results leave the server, and writing a redaction
+  placeholder back to the appliance is refused
+- **No raw XML from callers** — tag names are validated against
+  `^[A-Za-z][A-Za-z0-9_]*$` and every value is escaped
+- **No hardcoded credentials** — loaded from `~/.config/sophos-xgs/` or env vars
 - **Error sanitization** — credentials are stripped from error messages
-- **TLS** — all connections use HTTPS; self-signed cert bypass is scoped to the Sophos connection only
-- **Best practice**: Create a dedicated read-only admin profile on your Sophos for API access
+- **TLS** — all connections use HTTPS; the self-signed cert bypass is scoped to the
+  Sophos connection only
+
+## Development
+
+```bash
+pnpm build   # tsc
+pnpm test    # node --test
+pnpm dev     # run from source
+```
 
 ## License
 
