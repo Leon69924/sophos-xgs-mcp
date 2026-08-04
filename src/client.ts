@@ -174,22 +174,39 @@ export async function apiGet(
       : { message: "No data returned" };
   }
 
-  const elements = Array.isArray(node) ? node : [node];
-  const dataElements = elements.filter((element) => classifyStatusNode(element) === "data");
-  if (dataElements.length === 0) return [];
+  const elements = collectElements(node);
+  if (elements.length === 0) return [];
 
-  return stripArtifacts(Array.isArray(node) ? dataElements : dataElements[0]);
+  return stripArtifacts(Array.isArray(node) ? elements : elements[0]);
 }
 
-/** Fetch exactly one entity, or throw. Used by every read-modify-write path. */
+/** Entity elements that carry actual data, with per-entity error statuses raised. */
+function collectElements(node: unknown): unknown[] {
+  const elements = Array.isArray(node) ? node : [node];
+  return elements.filter((element) => classifyStatusNode(element) === "data");
+}
+
+/**
+ * Fetch exactly one entity, or return null.
+ *
+ * This deliberately does not go through {@link apiGet}: that function reports an
+ * absent entity node as `{ message: ... }`, which is a plain object and would be
+ * mistaken for a match here — read-modify-write would then merge onto the message and
+ * write it to the appliance.
+ */
 export async function apiGetOne(
   entity: string,
   key: string,
   value: string
 ): Promise<Record<string, unknown> | null> {
-  const result = await apiGet(entity, { key, operator: "=", value });
-  const list = Array.isArray(result) ? result : [result];
-  const matches = list.filter(
+  const safeEntity = validateTag(entity);
+  const inner = `<Get><${safeEntity}>${buildFilter(key, "=", value)}</${safeEntity}></Get>`;
+  const resp = await sophosApiCall(inner);
+  const node = resp[safeEntity];
+
+  if (node === undefined) return null;
+
+  const matches = (stripArtifacts(collectElements(node)) as unknown[]).filter(
     (item): item is Record<string, unknown> =>
       item !== null && typeof item === "object" && !Array.isArray(item)
   );

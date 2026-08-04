@@ -63,7 +63,7 @@ function assertOnlyIntendedChanges(
   if (unexpected.length > 0) {
     throw new Error(
       `Write verification failed — the appliance changed fields that were not part of the update:\n` +
-        `${formatChanges(unexpected as never)}\n` +
+        `${formatChanges(unexpected)}\n` +
         `The write was applied. Inspect the object before making further changes.`
     );
   }
