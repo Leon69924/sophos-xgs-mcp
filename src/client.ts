@@ -10,7 +10,7 @@ import { XMLParser } from "fast-xml-parser";
 import https, { Agent } from "node:https";
 
 import { activeProfile, loadPassword } from "./config.js";
-import { ARRAY_TAGS } from "./entities.js";
+import { isArrayTag } from "./entities.js";
 import { buildFilter, escapeXml, serialize, stripArtifacts, validateTag } from "./xml.js";
 
 export class SophosApiError extends Error {
@@ -30,7 +30,7 @@ const xmlParser = new XMLParser({
   ignoreAttributes: false,
   attributeNamePrefix: "@_",
   textNodeName: "#text",
-  isArray: (name) => ARRAY_TAGS.includes(name),
+  isArray: (name, jPath) => isArrayTag(name, jPath),
 });
 
 export function sanitizeError(error: unknown): string {
@@ -220,7 +220,20 @@ export async function apiGetOne(
   return matches[0];
 }
 
-function assertWriteAccepted(resp: Record<string, unknown>, entity: string): string {
+/**
+ * Verify the appliance accepted a write, and make a rejection diagnosable.
+ *
+ * A rejected write comes back with a generic status text: `Operation could not be
+ * performed on Entity.` names neither a field nor a reason, so a value that merely
+ * exceeds an undocumented length limit is indistinguishable from a structural error.
+ * Naming the fields that were sent at least gives the caller something to bisect.
+ * Names only — values can carry secrets.
+ */
+function assertWriteAccepted(
+  resp: Record<string, unknown>,
+  entity: string,
+  fields?: string[]
+): string {
   const node = resp[entity];
   const first = Array.isArray(node) ? node[0] : node;
 
@@ -243,7 +256,11 @@ function assertWriteAccepted(resp: Record<string, unknown>, entity: string): str
   const text = String(status["#text"] ?? "");
 
   if (!/^2\d\d$/.test(code)) {
-    throw new SophosApiError(code, `Sophos rejected the write (${code}): ${text}`);
+    const sent =
+      fields && fields.length > 0
+        ? ` — sent <${entity}> with fields: ${fields.join(", ")}`
+        : "";
+    throw new SophosApiError(code, `Sophos rejected the write (${code}): ${text}${sent}`);
   }
   return text;
 }
@@ -271,7 +288,7 @@ export async function apiSet(
   data: Record<string, unknown>
 ): Promise<string> {
   const resp = await sophosApiCall(buildSetXml(entity, operation, data));
-  return assertWriteAccepted(resp, entity);
+  return assertWriteAccepted(resp, entity, Object.keys(data));
 }
 
 export async function apiRemove(
