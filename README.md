@@ -36,12 +36,23 @@ configuration, and — only when you explicitly enable it — the ability to cha
 | Routing & SD-WAN | `list_static_routes`, `list_sdwan_policy_routes`, `list_sdwan_profiles`, `list_gateway_hosts`, `list_gateway_configurations` |
 | DHCP & DNS | `list_dhcp_servers`, `list_dns_forwarders`, `list_dns_request_routes`, `list_dns_host_entries` |
 | Users & Admin | `list_users`, `list_admin_profiles`, `get_admin_settings`, `get_admin_authen`, `get_user_activity` |
-| System | `get_backup_config`, `get_backup_restore_settings`, `get_time_settings`, `get_reports_retention`, `list_syslog_servers`, `list_notifications`, `list_snmpv3_users`, `get_pim_settings`, `get_captive_portal` |
+| System | `get_backup_restore_settings`, `get_time_settings`, `get_reports_retention`, `list_syslog_servers`, `list_notifications`, `list_snmpv3_users`, `get_pim_settings`, `get_captive_portal` |
 | Email | `list_smtp_policies` |
-| Access Control | `list_acl_rules`, `list_local_service_acl`, `list_schedules`, `list_access_time_policies`, `list_surfing_quota_policies`, `list_data_transfer_policies` |
+| Access Control | `list_local_service_acl`, `list_schedules`, `list_access_time_policies`, `list_surfing_quota_policies`, `list_data_transfer_policies` |
 | IPv6 | `list_router_advertisements` |
 | Advanced | `raw_api_query` — query any entity with optional filters |
 | **Write** (opt-in) | `create_entity`, `update_entity`, `delete_entity`, `preview_write` |
+
+### Appliance quirks these tools cannot hide
+
+- **`list_schedules` does not return the SFOS built-ins.** `All The Time` is missing
+  from the result *and* from an exact-name filter, yet it is the most-used schedule in
+  a typical ruleset. Absence from this list is not evidence that a schedule does not
+  exist — check the rules that reference it.
+- **Some entity names are plural where the object is singular.** Service definitions
+  live under `Services`; a `Get` on `Service` fails with `529 Input request module is
+  Invalid`. That code means *unknown entity*, not *no such object* — if `raw_api_query`
+  returns it, try the other spelling before concluding the object is gone.
 
 ## Prerequisites
 

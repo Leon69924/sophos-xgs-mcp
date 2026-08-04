@@ -18,7 +18,8 @@ const LOOKUP_TOOLS = [
   { name: "get_ip_host", description: "Get a specific IP host by name", entity: "IPHost" },
   { name: "get_zone", description: "Get a specific zone by name", entity: "Zone" },
   { name: "get_interface", description: "Get a specific network interface by name", entity: "Interface" },
-  { name: "get_service", description: "Get a specific service definition by name", entity: "Service" },
+  // Plural, like list_services — see the note in entities.ts.
+  { name: "get_service", description: "Get a specific service definition by name", entity: "Services" },
 ];
 
 /** Entities exposed through a name-pattern search tool. */

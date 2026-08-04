@@ -3,7 +3,14 @@
 
 // Entity metadata: which tags are collections, and the read-tool catalogue.
 
-/** Entities the parser must always expose as arrays, even for a single result. */
+/**
+ * Tags the parser must always expose as arrays, even for a single occurrence.
+ *
+ * Matched by name at any depth, which is deliberate: several of these are both a
+ * top-level entity and the repeated child inside a container, and both want the same
+ * treatment — `<SourceZones><Zone>…</Zone></SourceZones>` as much as a top-level
+ * `<Zone>`. For the tags where depth *does* matter, see {@link RESPONSE_ARRAY_TAGS}.
+ */
 export const ARRAY_TAGS: string[] = [
   "FirewallRule",
   "IPHost",
@@ -15,13 +22,12 @@ export const ARRAY_TAGS: string[] = [
   "Zone",
   "Interface",
   "Vlan",
-  "AclRule",
-  "IPS",
+  "IPSPolicy",
   "WebFilterPolicy",
-  "URLGroup",
+  "WebFilterURLGroup",
   "User",
   "AdministrationProfile",
-  "Syslog",
+  "SyslogServers",
   "Notification",
   "NotificationList",
   "SNMPv3User",
@@ -51,6 +57,29 @@ export const ARRAY_TAGS: string[] = [
   "RouterAdvertisement",
 ];
 
+/**
+ * Tags that must be arrays as a top-level entity, but never as a nested container.
+ *
+ * `Services` is the entity name for service definitions *and* the container element
+ * inside a firewall rule (`<Services><Service>HTTP</Service></Services>`). Listing it
+ * in {@link ARRAY_TAGS} would turn every rule's service container into a one-element
+ * list and change the shape of every rule this server has ever returned, so the match
+ * is scoped to the response root instead.
+ */
+export const RESPONSE_ARRAY_TAGS: string[] = ["Services"];
+
+/**
+ * Decide whether a parsed tag must be coerced to an array.
+ *
+ * `jPath` is the parser's dotted path from the document root: `Response.Services` for a
+ * service definition, `Response.FirewallRule.NetworkPolicy.Services` for the container
+ * inside a rule.
+ */
+export function isArrayTag(name: string, jPath: string): boolean {
+  if (ARRAY_TAGS.includes(name)) return true;
+  return RESPONSE_ARRAY_TAGS.includes(name) && jPath === `Response.${name}`;
+}
+
 export interface EntityTool {
   name: string;
   description: string;
@@ -65,24 +94,28 @@ export const ENTITY_TOOLS: EntityTool[] = [
   { name: "list_ip_host_groups", description: "List IP host groups", entity: "IPHostGroup" },
   { name: "list_fqdn_hosts", description: "List FQDN (domain name) host objects", entity: "FQDNHost" },
   { name: "list_fqdn_host_groups", description: "List FQDN host groups", entity: "FQDNHostGroup" },
-  { name: "list_services", description: "List service definitions (ports and protocols)", entity: "Service" },
+  // The API entity is plural. A Get on "Service" fails every call with 529 "Input
+  // request module is Invalid" — the unknown-entity error, not an empty result.
+  { name: "list_services", description: "List service definitions (ports and protocols)", entity: "Services" },
   { name: "list_service_groups", description: "List service groups", entity: "ServiceGroup" },
   { name: "list_zones", description: "List network zones and their configurations", entity: "Zone" },
   { name: "list_interfaces", description: "List network interfaces and their configurations", entity: "Interface" },
   { name: "list_vlans", description: "List VLAN configurations", entity: "Vlan" },
-  { name: "list_acl_rules", description: "List local service ACL rules (device access control)", entity: "AclRule" },
+  // list_acl_rules is gone: its entity "AclRule" never existed, and the tool duplicated
+  // list_local_service_acl, which queries the real entity (LocalServiceACL).
   { name: "list_dns_forwarders", description: "List DNS forwarder configurations", entity: "DNS" },
-  { name: "list_ips_policies", description: "List Intrusion Prevention System (IPS) policies", entity: "IPS" },
+  { name: "list_ips_policies", description: "List Intrusion Prevention System (IPS) policies", entity: "IPSPolicy" },
   { name: "list_web_filter_policies", description: "List web filter policies", entity: "WebFilterPolicy" },
-  { name: "list_url_groups", description: "List URL groups used in web filtering", entity: "URLGroup" },
+  { name: "list_url_groups", description: "List URL groups used in web filtering", entity: "WebFilterURLGroup" },
   { name: "list_users", description: "List user accounts (password hashes are redacted)", entity: "User" },
   { name: "list_admin_profiles", description: "List administrator profiles and their per-module permissions", entity: "AdministrationProfile" },
   { name: "get_admin_settings", description: "Get admin settings (hostname, web admin, login security, password complexity)", entity: "AdminSettings" },
-  { name: "get_admin_authen", description: "Get admin authentication settings", entity: "AdminAuthen" },
-  { name: "list_syslog_servers", description: "List configured syslog servers", entity: "Syslog" },
+  { name: "get_admin_authen", description: "Get admin authentication settings", entity: "AdminAuthentication" },
+  { name: "list_syslog_servers", description: "List configured syslog servers", entity: "SyslogServers" },
   { name: "list_notifications", description: "List notification configurations", entity: "Notification" },
-  { name: "get_backup_config", description: "Get backup configuration settings", entity: "Backup" },
-  { name: "get_reports_retention", description: "Get reports data retention settings", entity: "Retention" },
+  // get_backup_config is gone: its entity "Backup" never existed, and the tool
+  // duplicated get_backup_restore_settings, which queries the real entity.
+  { name: "get_reports_retention", description: "Get reports data retention settings (log retention per traffic type)", entity: "DataManagement" },
   { name: "list_snmpv3_users", description: "List SNMPv3 user configurations", entity: "SNMPv3User" },
   { name: "get_user_activity", description: "Get user activity/session information", entity: "UserActivity" },
   { name: "list_nat_rules", description: "List NAT rules (DNAT, SNAT, MASQ, loopback, reflexive)", entity: "NATRule" },
@@ -102,7 +135,11 @@ export const ENTITY_TOOLS: EntityTool[] = [
   { name: "list_gateway_configurations", description: "List WAN gateway configurations (failover, health checks)", entity: "GatewayConfiguration" },
   { name: "list_dns_request_routes", description: "List DNS request routes (conditional forwarding)", entity: "DNSRequestRoute" },
   { name: "list_dns_host_entries", description: "List DNS host entries (local DNS records)", entity: "DNSHostEntry" },
-  { name: "list_schedules", description: "List time schedule profiles", entity: "Schedule" },
+  // SFOS does not expose its built-in schedules through this entity: "All The Time" is
+  // absent from the unfiltered result *and* from an exact-name filter, yet it is the
+  // most-used schedule in the ruleset (104 references on the HQ pair). Nothing the
+  // server can query changes that, so the description carries the warning instead.
+  { name: "list_schedules", description: "List time schedule profiles. NOTE: the SFOS built-in schedules are NOT returned — 'All The Time' in particular is missing here but exists and is usable in rules. Absence from this list does not mean a schedule is unavailable.", entity: "Schedule" },
   { name: "list_access_time_policies", description: "List access time policies (internet access time restrictions)", entity: "AccessTimePolicy" },
   { name: "list_surfing_quota_policies", description: "List surfing quota policies (time-based internet quotas)", entity: "SurfingQuotaPolicy" },
   { name: "list_data_transfer_policies", description: "List data transfer policies (bandwidth quotas)", entity: "DataTransferPolicy" },
