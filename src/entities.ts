@@ -65,8 +65,20 @@ export const ARRAY_TAGS: string[] = [
  * in {@link ARRAY_TAGS} would turn every rule's service container into a one-element
  * list and change the shape of every rule this server has ever returned, so the match
  * is scoped to the response root instead.
+ *
+ * `ProtocolSecurity` has the same double life: it is the entity for WAF protection
+ * policies *and* a scalar policy reference inside a WAF firewall rule
+ * (`<HTTPBasedPolicy><ProtocolSecurity>name</ProtocolSecurity>`). The other WAF
+ * entities are scoped here too — not because a nested use is known today, but because
+ * the scoped match is exactly what a top-level `Get` needs and cannot break a rule
+ * shape later.
  */
-export const RESPONSE_ARRAY_TAGS: string[] = ["Services"];
+export const RESPONSE_ARRAY_TAGS: string[] = [
+  "Services",
+  "RealServers",
+  "ProtocolSecurity",
+  "ReverseAuthentication",
+];
 
 /**
  * Decide whether a parsed tag must be coerced to an array.
@@ -143,6 +155,14 @@ export const ENTITY_TOOLS: EntityTool[] = [
   { name: "list_access_time_policies", description: "List access time policies (internet access time restrictions)", entity: "AccessTimePolicy" },
   { name: "list_surfing_quota_policies", description: "List surfing quota policies (time-based internet quotas)", entity: "SurfingQuotaPolicy" },
   { name: "list_data_transfer_policies", description: "List data transfer policies (bandwidth quotas)", entity: "DataTransferPolicy" },
+  // The WAF entities do not carry their UI names. The UI's "web server" lives under
+  // RealServers; a Get on "WebServer" is ACCEPTED by the appliance but always answers
+  // with an empty result, and a Set on it fails with a generic 500 — the one wrong
+  // entity name that does not announce itself with 529. "ProtectedWebServer",
+  // "WebServers", "WebServerFarm" and "WebServerProtectionPolicy" fail with 529.
+  { name: "list_web_servers", description: "List WAF web servers (protected backends). API entity is RealServers — a query on 'WebServer' succeeds but is always empty; do not use it via raw_api_query.", entity: "RealServers" },
+  { name: "list_waf_protection_policies", description: "List WAF protection policies (mode, cookie signing, URL/form hardening, antivirus, threat filters). API entity is ProtocolSecurity, not the UI name", entity: "ProtocolSecurity" },
+  { name: "list_waf_auth_policies", description: "List WAF authentication policies (reverse-proxy auth: basic/form, user groups, session limits). API entity is ReverseAuthentication, not the UI name", entity: "ReverseAuthentication" },
   { name: "get_captive_portal", description: "Get default captive portal template and settings", entity: "DefaultCaptivePortal" },
   { name: "list_local_service_acl", description: "List local service ACL rules (device access from WAN/zones)", entity: "LocalServiceACL" },
   { name: "list_interface_aliases", description: "List interface aliases (additional IPs on interfaces)", entity: "Alias" },
