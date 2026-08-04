@@ -187,6 +187,46 @@ function collectElements(node: unknown): unknown[] {
 }
 
 /**
+ * Reject a lookup whose result does not carry the field it was addressed by.
+ *
+ * A filtered `Get` does not always answer "no such object" by returning nothing. Some
+ * entities answer with the element and nothing useful inside it — `SSLVPNPolicy`
+ * filtered by `Name` returns literally `[{}]`, because it holds every tunnel policy in
+ * one record and has no top-level `Name` to filter on.
+ *
+ * The general form of that failure is what this checks: if the object that came back
+ * has no `key` field, then `key="value"` did not identify it, and whatever came back
+ * is not the thing the caller meant. An empty object is just the extreme case.
+ *
+ * Read-modify-write cannot survive it. The result is not null, so the caller's "not
+ * found" check passes; merging a delta onto it yields little more than the delta; and
+ * {@link assertNoFieldLoss} has nothing to compare, because the fields were never
+ * there to be lost. What reaches the appliance is a partial `<Set operation="update">`
+ * against an API with replace semantics — for `SSLVPNPolicy` that is all 18 tunnel
+ * policies reduced to a name.
+ *
+ * This is deliberately not reported as "not found". The caller's remedy for absent is
+ * to create the object instead, which here would be a second wrong write.
+ */
+export function assertResolvedEntity(
+  entity: string,
+  key: string,
+  value: string,
+  match: Record<string, unknown>
+): void {
+  if (key in match) return;
+  const fields = Object.keys(match);
+  const carried =
+    fields.length === 0 ? "no fields at all" : `only: ${fields.slice(0, 8).join(", ")}`;
+  throw new Error(
+    `Inconclusive lookup: ${entity} answered ${key}="${value}" with an object that has ${carried}. ` +
+      `Without ${key} the filter did not identify anything — this entity may not be addressable by ${key}. ` +
+      `Refusing to continue: merging onto it would send a partial update, and this API replaces what it ` +
+      `updates. Read the entity unfiltered to see how it is actually keyed.`
+  );
+}
+
+/**
  * Fetch exactly one entity, or return null.
  *
  * This deliberately does not go through {@link apiGet}: that function reports an
@@ -217,6 +257,8 @@ export async function apiGetOne(
       `Ambiguous target: ${matches.length} ${entity} objects match ${key}="${value}" — refusing to continue`
     );
   }
+
+  assertResolvedEntity(entity, key, value, matches[0]);
   return matches[0];
 }
 
