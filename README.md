@@ -175,8 +175,22 @@ it, and sends the complete definition. It aborts rather than continuing if:
 
 - the current state cannot be loaded, or the name does not exist
 - more than one object matches the identifier
+- **the object that came back does not carry the field it was addressed by** (see below)
 - any field present before the update would be missing from what is about to be sent
 - after the write, a field changed that was not part of your update
+
+That third condition exists because a filtered `Get` does not always answer "no such
+object" by returning nothing. Four entities on an XGS 2100 — `SSLVPNPolicy`,
+`VPNIPSecConnection`, `AdminSettings`, `GatewayConfiguration` — answer a `Name` filter
+with the element and nothing inside it, because they hold their contents in one record
+with no top-level `Name` to filter on. `SSLVPNPolicy` filtered by name returns literally
+`[{}]`.
+
+An empty result is not `null`, so the "does not exist" check passes; merging onto it
+yields little more than your delta; and the field-loss check has nothing to compare,
+because the fields were never there. What would reach the appliance is a *partial*
+update — against an API that replaces what it updates. For `SSLVPNPolicy` that is every
+tunnel policy on the box reduced to a name.
 
 `create_entity` aborts if the name already exists, `delete_entity` fetches the object
 first so you can see what disappears, and `preview_write` shows the exact XML and
