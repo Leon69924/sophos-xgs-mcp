@@ -7,28 +7,44 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
 import { writeEnabled } from "./config.js";
+import { startHttp } from "./http.js";
 import { registerReadTools } from "./tools-read.js";
 import { registerWriteTools } from "./tools-write.js";
 
-const server = new McpServer({
-  name: "sophos-xgs",
-  version: "2.0.0",
-});
+export function buildServer(): McpServer {
+  const server = new McpServer({
+    name: "sophos-xgs",
+    version: "2.0.0",
+  });
 
-registerReadTools(server);
+  registerReadTools(server);
 
-// Write tools are opt-in. Without SOPHOS_ENABLE_WRITE=1 they are not registered at
-// all, so the default deployment cannot modify the appliance.
-if (writeEnabled()) {
-  registerWriteTools(server);
+  // Write tools are opt-in. Without SOPHOS_ENABLE_WRITE=1 they are not registered at
+  // all, so the default deployment cannot modify the appliance.
+  if (writeEnabled()) {
+    registerWriteTools(server);
+  }
+
+  return server;
 }
 
 async function main() {
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
+  const port = process.env.SOPHOS_MCP_PORT;
+  if (port) {
+    await startHttp(buildServer, Number(port));
+  } else {
+    const transport = new StdioServerTransport();
+    await buildServer().connect(transport);
+  }
 }
 
-main().catch((error) => {
-  console.error("Fatal error:", error);
-  process.exit(1);
-});
+// `buildServer` is imported directly by tests (and by http.ts's per-session
+// factory usage), so `main()` must only run when this file is executed as the
+// entry point — not merely imported — or every import would side-effect a
+// real stdio transport bound to process.stdin.
+if (import.meta.url === `file://${process.argv[1]}`) {
+  main().catch((error) => {
+    console.error("Fatal error:", error);
+    process.exit(1);
+  });
+}
