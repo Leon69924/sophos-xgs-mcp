@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert";
 import { request, type IncomingHttpHeaders } from "node:http";
-import { startHttp } from "../src/http.js";
+import { sendErrorResponse, startHttp } from "../src/http.js";
 import { buildServer } from "../src/index.js";
 
 interface InitializeResponse {
@@ -61,4 +61,43 @@ test("http mode answers an MCP initialize roundtrip", async () => {
   } finally {
     await close();
   }
+});
+
+test("sendErrorResponse sends a 500 when headers have not been sent yet", () => {
+  const calls: string[] = [];
+  const res = {
+    headersSent: false,
+    writeHead: (statusCode: number) => {
+      calls.push(`writeHead(${statusCode})`);
+      return {
+        end: (chunk: string) => calls.push(`end(${chunk})`),
+      };
+    },
+    end: () => calls.push("end()"),
+  };
+
+  sendErrorResponse(res, new Error("boom"));
+
+  assert.deepEqual(calls, ["writeHead(500)", "end(Error: boom)"]);
+});
+
+test("sendErrorResponse falls back to a bare end() once headers are already sent, instead of throwing", () => {
+  // transport.handleRequest can fail mid-stream, after it already flushed
+  // SSE headers (e.g. the initialize response's 200 + content-type). Calling
+  // writeHead() again at that point throws ERR_HTTP_HEADERS_SENT
+  // synchronously; that must never happen here, or it escapes the request
+  // handler's catch block as a second, unhandled error and takes down the
+  // whole HTTP listener.
+  const calls: string[] = [];
+  const res = {
+    headersSent: true,
+    writeHead: () => {
+      throw new Error("must not call writeHead once headers are already sent");
+    },
+    end: () => calls.push("end()"),
+  };
+
+  sendErrorResponse(res, new Error("boom mid-stream"));
+
+  assert.deepEqual(calls, ["end()"]);
 });

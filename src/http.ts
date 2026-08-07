@@ -6,6 +6,32 @@ import { randomUUID } from "node:crypto";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
+// The minimal shape sendErrorResponse actually needs — deliberately narrower
+// than ServerResponse's real (overloaded) writeHead/end signatures, so a
+// plain object literal can stand in for `res` in a test without an unsafe
+// cast. A real ServerResponse satisfies this structurally.
+interface ErrorResponder {
+  headersSent: boolean;
+  writeHead(statusCode: number): { end(chunk: string): void };
+  end(): void;
+}
+
+// writeHead() throws synchronously once headers are already flushed (e.g.
+// mid-SSE-stream, after transport.handleRequest started writing) — a bare
+// `res.writeHead(500)` in that case would itself throw, escaping the async
+// request handler as an unhandled rejection and crashing the whole HTTP
+// listener (every session, not just this request). Exported for direct
+// testing of this branch, since triggering it end-to-end through a real
+// StreamableHTTPServerTransport would require racing the SDK's internal
+// stream writes non-deterministically.
+export function sendErrorResponse(res: ErrorResponder, err: unknown): void {
+  if (res.headersSent) {
+    res.end();
+  } else {
+    res.writeHead(500).end(String(err));
+  }
+}
+
 // Stateful mode: each Claude session initializes its own MCP session; we keep
 // one transport per session id. Firewall profile state is file-based (config.ts)
 // and therefore unchanged by this transport — it was always global.
@@ -18,7 +44,8 @@ export async function startHttp(
   const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
       try {
-        const sid = req.headers["mcp-session-id"] as string | undefined;
+        const rawSessionId = req.headers["mcp-session-id"];
+        const sid = Array.isArray(rawSessionId) ? rawSessionId[0] : rawSessionId;
         let transport = sid ? transports.get(sid) : undefined;
         if (!transport) {
           if (req.method !== "POST") {
@@ -39,7 +66,7 @@ export async function startHttp(
         }
         await transport.handleRequest(req, res);
       } catch (err) {
-        res.writeHead(500).end(String(err));
+        sendErrorResponse(res, err);
       }
     })();
   });

@@ -5,6 +5,7 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { pathToFileURL } from "node:url";
 
 import { writeEnabled } from "./config.js";
 import { startHttp } from "./http.js";
@@ -41,8 +42,11 @@ async function main() {
 // `buildServer` is imported directly by tests (and by http.ts's per-session
 // factory usage), so `main()` must only run when this file is executed as the
 // entry point — not merely imported — or every import would side-effect a
-// real stdio transport bound to process.stdin.
-if (import.meta.url === `file://${process.argv[1]}`) {
+// real stdio transport bound to process.stdin. `pathToFileURL` (rather than a
+// hand-built `file://` template literal) percent-encodes the path the same
+// way Node does for `import.meta.url`, so paths with spaces or other
+// reserved characters still compare equal.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((error) => {
     console.error("Fatal error:", error);
     process.exit(1);
