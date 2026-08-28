@@ -56,6 +56,10 @@ describe("entity catalogue", () => {
       "Syslog", // -> SyslogServers
       "Backup", // -> BackupRestore (tool removed as a duplicate)
       "Retention", // -> DataManagement
+      "ProtectedWebServer", // -> RealServers
+      "WebServers", // -> RealServers
+      "WebServerFarm", // -> RealServers
+      "WebServerProtectionPolicy", // -> ProtocolSecurity
     ];
     const offenders = ENTITY_TOOLS.filter((tool) => NEVER_EXISTED.includes(tool.entity));
     assert.deepEqual(offenders, []);
@@ -80,6 +84,35 @@ describe("entity catalogue", () => {
     // reintroduce the container-shape bug.
     const overlap = RESPONSE_ARRAY_TAGS.filter((tag) => ARRAY_TAGS.includes(tag));
     assert.deepEqual(overlap, []);
+  });
+
+  it("never queries web servers through the WebServer tag", () => {
+    // "WebServer" is the one wrong entity name the appliance does NOT reject with
+    // 529: a Get on it succeeds and is always empty, a Set fails with a generic 500.
+    // The real entity is RealServers. A tool on "WebServer" would look implemented
+    // and permanently return nothing.
+    const offenders = ENTITY_TOOLS.filter((tool) => tool.entity === "WebServer");
+    assert.deepEqual(offenders, []);
+    const webServers = ENTITY_TOOLS.find((tool) => tool.name === "list_web_servers");
+    assert.equal(webServers?.entity, "RealServers");
+  });
+
+  it("keeps a WAF rule's ProtocolSecurity reference scalar", () => {
+    // ProtocolSecurity is both the protection-policy entity and a scalar policy
+    // reference inside <HTTPBasedPolicy>. Only the top-level entity may be a list.
+    assert.equal(isArrayTag("ProtocolSecurity", "Response.ProtocolSecurity"), true);
+    assert.equal(
+      isArrayTag(
+        "ProtocolSecurity",
+        "Response.FirewallRule.HTTPBasedPolicy.ProtocolSecurity"
+      ),
+      false
+    );
+    assert.equal(isArrayTag("RealServers", "Response.RealServers"), true);
+    assert.equal(
+      isArrayTag("ReverseAuthentication", "Response.ReverseAuthentication"),
+      true
+    );
   });
 
   it("warns in list_schedules that the SFOS built-ins are missing", () => {

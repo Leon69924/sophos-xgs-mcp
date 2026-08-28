@@ -32,6 +32,7 @@ configuration, and — only when you explicitly enable it — the ability to cha
 | VPN | `list_sslvpn_policies`, `list_vpn_ipsec_connections` |
 | Web Filtering | `list_web_filter_policies`, `list_url_groups`, `list_web_filter_exceptions` |
 | SSL/TLS Inspection | `list_ssl_tls_inspection_rules`, `get_ssl_tls_inspection_settings`, `list_decryption_profiles` |
+| Web Server Protection (WAF) | `list_web_servers`, `list_waf_protection_policies`, `list_waf_auth_policies` |
 | IPS | `list_ips_policies` |
 | Routing & SD-WAN | `list_static_routes`, `list_sdwan_policy_routes`, `list_sdwan_profiles`, `list_gateway_hosts`, `list_gateway_configurations` |
 | DHCP & DNS | `list_dhcp_servers`, `list_dns_forwarders`, `list_dns_request_routes`, `list_dns_host_entries` |
@@ -53,6 +54,13 @@ configuration, and — only when you explicitly enable it — the ability to cha
   live under `Services`; a `Get` on `Service` fails with `529 Input request module is
   Invalid`. That code means *unknown entity*, not *no such object* — if `raw_api_query`
   returns it, try the other spelling before concluding the object is gone.
+- **The WAF entities do not carry their UI names.** Web servers are `RealServers`,
+  protection policies are `ProtocolSecurity`, authentication policies are
+  `ReverseAuthentication`. Worse than the usual 529: a `Get` on `WebServer` is
+  *accepted* and always answers empty, and a `Set` on it fails with a generic
+  `500 Operation could not be performed on Entity` — a wrong entity name that looks
+  like an implemented-but-empty module. In `RealServers`, `Host` is the *name of an
+  existing IPHost/FQDNHost object*, which need not match the web server's own name.
 
 ## Prerequisites
 
