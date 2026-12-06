@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Leon
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { randomUUID } from "node:crypto";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
@@ -32,38 +31,38 @@ export function sendErrorResponse(res: ErrorResponder, err: unknown): void {
   }
 }
 
-// Stateful mode: each Claude session initializes its own MCP session; we keep
-// one transport per session id. Firewall profile state is file-based (config.ts)
-// and therefore unchanged by this transport — it was always global.
+// Stateless mode: every request gets its own server and transport, and both are
+// closed when its response ends. Nothing needs a session: firewall profile
+// state is file-based (config.ts) and global, and the tools send no
+// server-initiated messages.
+//
+// The earlier stateful mode kept one transport and one McpServer per session id
+// in a map and removed them only when the client sent DELETE. Claude Code
+// sessions initialize again after every reconnect and never send it, so the
+// map only grew: after 142 hours the shared service held 3472 sessions, about
+// 780 KB each, in a 2.7 GiB heap (2026-12-06).
 export async function startHttp(
   buildServer: () => McpServer,
   port: number,
 ): Promise<() => Promise<void>> {
-  const transports = new Map<string, StreamableHTTPServerTransport>();
-
   const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
       try {
-        const rawSessionId = req.headers["mcp-session-id"];
-        const sid = Array.isArray(rawSessionId) ? rawSessionId[0] : rawSessionId;
-        let transport = sid ? transports.get(sid) : undefined;
-        if (!transport) {
-          if (req.method !== "POST") {
-            res.writeHead(400).end("expected initialize POST");
-            return;
-          }
-          const t: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
-            sessionIdGenerator: () => randomUUID(),
-            onsessioninitialized: (id: string) => {
-              transports.set(id, t);
-            },
-          });
-          t.onclose = () => {
-            if (t.sessionId) transports.delete(t.sessionId);
-          };
-          await buildServer().connect(t);
-          transport = t;
+        // GET would open a stream for server-initiated messages and DELETE would
+        // end a session; a stateless server has neither.
+        if (req.method !== "POST") {
+          res.writeHead(405, { allow: "POST" }).end("method not allowed");
+          return;
         }
+        const server = buildServer();
+        const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+        res.on("close", () => {
+          // Closing the server closes its transport.
+          server.close().catch((err: unknown) => {
+            console.error("closing a request's MCP server failed:", err);
+          });
+        });
+        await server.connect(transport);
         await transport.handleRequest(req, res);
       } catch (err) {
         sendErrorResponse(res, err);
@@ -73,7 +72,6 @@ export async function startHttp(
 
   await new Promise<void>((resolve) => httpServer.listen(port, "127.0.0.1", resolve));
   return async () => {
-    for (const t of transports.values()) await t.close();
     // Clients on keep-alive connections can stay attached past their last
     // response; a bare close() only stops accepting new connections and then
     // waits for existing ones to end on their own, which can hang shutdown
