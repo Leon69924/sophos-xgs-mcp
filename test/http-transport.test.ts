@@ -20,20 +20,22 @@ interface InitializeResponse {
 // depend on. `agent: false` opts this one-shot request out of pooling
 // entirely (forces `Connection: close`), so the socket is torn down as soon
 // as the response ends and the test process can settle deterministically.
-function postInitialize(port: number): Promise<InitializeResponse> {
+const INITIALIZE = {
+  jsonrpc: "2.0",
+  id: 1,
+  method: "initialize",
+  params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "0" } },
+};
+
+function send(port: number, method: string, message?: object): Promise<InitializeResponse> {
   return new Promise((resolve, reject) => {
-    const body = JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "initialize",
-      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "0" } },
-    });
+    const body = message ? JSON.stringify(message) : "";
     const req = request(
       {
         host: "127.0.0.1",
         port,
         path: "/mcp",
-        method: "POST",
+        method,
         agent: false,
         headers: {
           "content-type": "application/json",
@@ -52,12 +54,59 @@ function postInitialize(port: number): Promise<InitializeResponse> {
   });
 }
 
-test("http mode answers an MCP initialize roundtrip", async () => {
+test("http mode answers an MCP initialize roundtrip without opening a session", async () => {
   const close = await startHttp(buildServer, 19313);
   try {
-    const { status, headers } = await postInitialize(19313);
+    const { status, headers } = await send(19313, "POST", INITIALIZE);
     assert.equal(status, 200);
-    assert.ok(headers["mcp-session-id"], "server must issue a session id");
+    // A session id is a promise to keep per-client state; that state was the leak.
+    assert.equal(headers["mcp-session-id"], undefined);
+  } finally {
+    await close();
+  }
+});
+
+test("http mode answers a request that no initialize preceded", async () => {
+  const close = await startHttp(buildServer, 19313);
+  try {
+    const { status } = await send(19313, "POST", { jsonrpc: "2.0", id: 2, method: "tools/list" });
+    assert.equal(status, 200);
+  } finally {
+    await close();
+  }
+});
+
+test("http mode builds one server per request and closes it with the response", async () => {
+  let built = 0;
+  let closed = 0;
+  const counting = () => {
+    const server = buildServer();
+    built += 1;
+    const close = server.close.bind(server);
+    server.close = async () => {
+      closed += 1;
+      await close();
+    };
+    return server;
+  };
+  const close = await startHttp(counting, 19313);
+  try {
+    for (let i = 0; i < 5; i += 1) await send(19313, "POST", INITIALIZE);
+  } finally {
+    await close();
+  }
+  assert.equal(built, 5);
+  assert.equal(closed, 5);
+});
+
+test("http mode refuses the session verbs GET and DELETE", async () => {
+  const close = await startHttp(buildServer, 19313);
+  try {
+    for (const method of ["GET", "DELETE"]) {
+      const { status, headers } = await send(19313, method);
+      assert.equal(status, 405);
+      assert.equal(headers.allow, "POST");
+    }
   } finally {
     await close();
   }
